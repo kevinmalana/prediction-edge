@@ -1,5 +1,5 @@
 import { ArbOpportunity } from "./types";
-import { fetchPolymarketData, fetchPolymarketBundleOpportunities } from "./polymarket";
+import { fetchPolymarketData, fetchPolymarketBundleOpportunities, PolymarketContract } from "./polymarket";
 import { fetchAllAUSportsOdds, SportsbookEvent } from "./odds-api";
 import { fetchKalshiMarkets } from "./kalshi";
 import { impliedProbToAmerican } from "./utils";
@@ -622,6 +622,226 @@ function buildBundleArbs(bundleOpps: any[]): ArbOpportunity[] {
   });
 }
 
+// ─── Polymarket vs Sportsbook Edge Finder ─────────────────────
+// Compares Polymarket probabilities with AU sportsbook implied probabilities.
+// When Polymarket says 60% but best sportsbook implies 48%, that's +EV.
+
+function buildPolyVsSportsbookEdges(
+  poly: PolymarketContract[],
+  games: SportsbookEvent[]
+): ArbOpportunity[] {
+  const edges: ArbOpportunity[] = [];
+
+  for (const p of poly) {
+    const polyYes = p._market.prices[0];
+    if (!polyYes || polyYes < 0.05 || polyYes > 0.95) continue;
+    const polyNo = 1 - polyYes;
+
+    // Try to match against sportsbook events
+    for (const game of games) {
+      const books = game.bookmakers || [];
+      if (books.length < 2) continue;
+
+      const homeNorm = normalizeText(game.home_team);
+      const awayNorm = normalizeText(game.away_team);
+      const eventNorm = normalizeText(game.home_team + " vs " + game.away_team);
+      const polyNorm = normalizeText(p.name);
+
+      // Check if Polymarket question mentions the teams
+      const homeMatch = polyNorm.includes(homeNorm) && homeNorm.length > 3;
+      const awayMatch = polyNorm.includes(awayNorm) && awayNorm.length > 3;
+      if (!homeMatch && !awayMatch) continue;
+
+      // Get best sportsbook prices
+      let bestHomeProb = Infinity;
+      let bestAwayProb = Infinity;
+      let bestHomeBook = "";
+      let bestAwayBook = "";
+
+      for (const b of books) {
+        const market = b.markets?.find((m) => m.key === "h2h");
+        if (!market) continue;
+
+        for (const o of market.outcomes) {
+          const oNorm = normalizeText(o.name);
+          if (oNorm === homeNorm && o.price > 0) {
+            const prob = 1 / o.price;
+            if (prob < bestHomeProb) {
+              bestHomeProb = prob;
+              bestHomeBook = b.title;
+            }
+          }
+          if (oNorm === awayNorm && o.price > 0) {
+            const prob = 1 / o.price;
+            if (prob < bestAwayProb) {
+              bestAwayProb = prob;
+              bestAwayBook = b.title;
+            }
+          }
+        }
+      }
+
+      if (bestHomeProb === Infinity || bestAwayProb === Infinity) continue;
+
+      // Polymarket is binary (YES/NO). Map to sportsbook context.
+      // If poly says "Team X wins" at 60%, sportsbook says Team X at 48%,
+      // that means Polymarket thinks it's more likely → buy YES on Polymarket.
+
+      // Determine which side Polymarket is pricing
+      const homeSim = similarity(p.name, game.home_team + " wins");
+      const awaySim = similarity(p.name, game.away_team + " wins");
+      const eventSim = similarity(p.name, game.home_team + " vs " + game.away_team);
+
+      let bookProbForPolySide: number;
+      let matchedTeam: string;
+      let matchedBook: string;
+
+      if (homeSim > 0.4 || (eventSim > 0.3 && polyYes > 0.5)) {
+        bookProbForPolySide = bestHomeProb;
+        matchedTeam = game.home_team;
+        matchedBook = bestHomeBook;
+      } else if (awaySim > 0.4) {
+        bookProbForPolySide = bestAwayProb;
+        matchedTeam = game.away_team;
+        matchedBook = bestAwayBook;
+      } else {
+        continue;
+      }
+
+      // Edge = difference between Polymarket and sportsbook probability
+      const edge = polyYes - bookProbForPolySide;
+      const absEdge = Math.abs(edge);
+
+      if (absEdge < 0.05) continue; // Need at least 5% divergence
+
+      // Direction: if poly > book, buy YES on poly; if poly < book, buy NO on poly
+      const direction = edge > 0 ? "BUY_YES" : "BUY_NO";
+      const actionProb = direction === "BUY_YES" ? polyYes : polyNo;
+      const actionLabel = direction === "BUY_YES" ? "YES" : "NO";
+
+      // Expected value: edge * confidence factor
+      const ev = absEdge * 0.75; // Conservative: 75% of edge is real
+      const riskScore = absEdge > 0.15 ? 3 : absEdge > 0.10 ? 5 : 7;
+      const grade = absEdge > 0.15 ? "A" : absEdge > 0.10 ? "B" : "C";
+
+      edges.push({
+        id: `poly-edge-${p.id}-${game.id}`,
+        event: {
+          id: `${p.id}-${game.id}`,
+          name: p.name,
+          category: `${sportToCategory(game.sport_key, game.sport_title)} · Edge ${grade}`,
+          startTime: p.startTime || game.commence_time || new Date().toISOString(),
+          polymarketUrl: p.polymarketUrl,
+          sportsbookUrl: getBookmakerUrl(matchedBook),
+        },
+        type: "match_winner" as const,
+        arbSource: "poly_vs_book" as const,
+        sideA: {
+          id: `poly-${p.id}`,
+          label: `${actionLabel} @ Polymarket · Edge ${(absEdge * 100).toFixed(1)}%`,
+          impliedProb: Number(actionProb.toFixed(3)),
+          decimalOdds: Number((1 / actionProb).toFixed(2)),
+          americanOdds: impliedProbToAmerican(actionProb),
+          source: "polymarket" as const,
+          bookmaker: "Polymarket",
+        },
+        sideB: {
+          id: `book-${game.id}`,
+          label: `${matchedTeam} @ ${matchedBook} (${(bookProbForPolySide * 100).toFixed(0)}%)`,
+          impliedProb: Number(bookProbForPolySide.toFixed(3)),
+          decimalOdds: Number((1 / bookProbForPolySide).toFixed(2)),
+          americanOdds: impliedProbToAmerican(bookProbForPolySide),
+          source: "sportsbook" as const,
+          bookmaker: matchedBook,
+        },
+        margin: Number((-absEdge).toFixed(4)),
+        roi: Number(ev.toFixed(4)),
+        riskScore,
+        liquidity: p._market.liquidity,
+      });
+    }
+  }
+
+  return edges.sort((a, b) => b.roi - a.roi);
+}
+
+// ─── "Nothing Ever Happens" Scanner ───────────────────────────
+// Markets open 60+ days where NO < 30¢. Historical data: these resolve NO 73.5% of the time.
+// Buy NO on long-shot YES markets → structural edge from human overconfidence.
+
+function buildNothingEverHappens(poly: PolymarketContract[]): ArbOpportunity[] {
+  const now = new Date();
+  const neh: ArbOpportunity[] = [];
+
+  for (const p of poly) {
+    const yesPrice = p._market.prices[0];
+    if (!yesPrice || yesPrice < 0.55 || yesPrice > 0.95) continue;
+
+    // Calculate days until market close
+    const endTime = p.endTime ? new Date(p.endTime) : null;
+    const startTime = new Date(p.startTime);
+    const daysToClose = endTime ? (endTime.getTime() - now.getTime()) / (1000 * 60 * 60 * 24) : 0;
+
+    // Only long-duration markets (60+ days)
+    if (daysToClose < 60) continue;
+
+    const noPrice = 1 - yesPrice;
+    // NO must be cheap (< 30¢) — meaning YES is > 70¢
+    if (noPrice > 0.30) continue;
+
+    // Historical edge: 73.5% resolve NO, but market implies (1 - noPrice) chance of YES
+    // EV of buying NO at noPrice: (0.735 * $1) - noPrice
+    const nehProb = 0.735;
+    const ev = (nehProb * 1.0) - noPrice;
+    if (ev < 0.02) continue; // Need at least 2¢ edge
+
+    // Liquidity filter: skip very thin markets
+    if (p._market.liquidity < 100) continue;
+
+    const riskScore = noPrice < 0.15 ? 4 : noPrice < 0.22 ? 5 : 6;
+    const grade = ev > 0.10 ? "A" : ev > 0.05 ? "B" : "C";
+
+    neh.push({
+      id: `neh-${p.id}`,
+      event: {
+        id: p.id,
+        name: p.name,
+        category: `Nothing Happens · Grade ${grade}`,
+        startTime: p.startTime,
+        endTime: p.endTime,
+        polymarketUrl: p.polymarketUrl,
+        sportsbookUrl: "https://polymarket.com",
+      },
+      type: "match_winner" as const,
+      arbSource: "nothing_happens" as const,
+      sideA: {
+        id: `neh-no-${p.id}`,
+        label: `Buy NO @ ${noPrice.toFixed(2)} · Hist. ${(nehProb * 100).toFixed(0)}% resolve NO`,
+        impliedProb: Number(noPrice.toFixed(3)),
+        decimalOdds: Number((1 / noPrice).toFixed(2)),
+        americanOdds: impliedProbToAmerican(noPrice),
+        source: "polymarket" as const,
+        bookmaker: "Polymarket",
+      },
+      sideB: {
+        id: `neh-yes-${p.id}`,
+        label: `Market YES price: ${yesPrice.toFixed(2)} · ${Math.round(daysToClose)}d to close`,
+        impliedProb: Number(yesPrice.toFixed(3)),
+        decimalOdds: Number((1 / yesPrice).toFixed(2)),
+        americanOdds: impliedProbToAmerican(yesPrice),
+        source: "polymarket" as const,
+        bookmaker: "Polymarket",
+      },
+      margin: Number((-ev).toFixed(4)),
+      roi: Number(ev.toFixed(4)),
+      riskScore,
+      liquidity: p._market.liquidity,
+    });
+  }
+
+  return neh.sort((a, b) => b.roi - a.roi);
+}
+
 // ─── Fallback listings ──────────────────────────────────────
 
 function buildListings(games: SportsbookEvent[]): ArbOpportunity[] {
@@ -688,8 +908,12 @@ export async function fetchArbs(): Promise<ArbOpportunity[]> {
     const bookBookArbs = buildSportsbookArbs(allOdds);
     const betfairArbs = buildBetfairVsBookmakerArbs(betfairMarkets, allOdds);
     const bundleArbs = buildBundleArbs(bundleOpps);
+    const polyVsBookEdges = buildPolyVsSportsbookEdges(poly as any[], allOdds);
+    const nehEdges = buildNothingEverHappens(poly as any[]);
 
     const merged = [
+      ...nehEdges,
+      ...polyVsBookEdges,
       ...bundleArbs,
       ...betfairArbs,
       ...predPredArbs,

@@ -1,13 +1,14 @@
 // lib/types.ts
 export type MarketType = "match_winner" | "points_spread" | "total_points" | "bundle" | "betfair_arb";
 export type OddsFormat = "american" | "decimal" | "implied";
-export type ArbSource = "pred_vs_pred" | "book_vs_book" | "betfair_vs_book" | "bundle" | "tri_arb" | "high_prob" | "listing";
+export type ArbSource = "pred_vs_pred" | "book_vs_book" | "betfair_vs_book" | "bundle" | "tri_arb" | "high_prob" | "listing" | "poly_vs_book" | "nothing_happens";
 
 export interface Event {
   id: string;
   name: string;
   category: string;
   startTime: string; // ISO
+  endTime?: string; // ISO
   polymarketUrl?: string;
   sportsbookUrl?: string;
 }
