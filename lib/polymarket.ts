@@ -172,11 +172,17 @@ export async function fetchPolymarketBundleOpportunities(): Promise<PolymarketMu
       const totalAskCost = outcomes.reduce((sum, o) => sum + o.bestAsk, 0);
 
       // Bundle arb: buy all outcomes for < $1.00, guaranteed $1.00 payout
-      if (totalAskCost < 0.995) {
+      if (totalAskCost < 0.99) {
         const bundleRoi = (1 - totalAskCost) / totalAskCost;
         const minLiquidity = Math.min(...outcomes.map((o) => o.liquidity));
+        const maxSpread = Math.max(...outcomes.map((o) => {
+          const ask = o.bestAsk || 0.5;
+          const bid = o.bestBid || 0;
+          return ask - bid;
+        }));
 
-        if (minLiquidity >= 50) {
+        // Require: $200+ liquidity per outcome, spread < 10¢, at least 2% edge
+        if (minLiquidity >= 200 && maxSpread < 0.10 && bundleRoi > 0.02) {
           multiOutcome.push({
             eventId: e.id,
             title: e.title,

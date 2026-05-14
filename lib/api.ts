@@ -1,6 +1,6 @@
 import { ArbOpportunity } from "./types";
 import { fetchPolymarketData, fetchPolymarketBundleOpportunities, PolymarketContract } from "./polymarket";
-import { fetchAllAUSportsOdds, SportsbookEvent } from "./odds-api";
+import { fetchAllAUSportsOdds, fetchLiveOdds, SportsbookEvent } from "./odds-api";
 import { fetchKalshiMarkets } from "./kalshi";
 import { impliedProbToAmerican } from "./utils";
 
@@ -164,6 +164,96 @@ function similarity(a: string, b: string): number {
     if (numOverlap === 0 && baseSimilarity > 0.4) return baseSimilarity * 0.3;
   }
   return baseSimilarity;
+}
+
+// Team/entity alias map for better cross-platform matching
+const TEAM_ALIASES: Record<string, string[]> = {
+  "lakers": ["los angeles lakers", "la lakers", "lal"],
+  "celtics": ["boston celtics", "bos"],
+  "warriors": ["golden state warriors", "gsw", "golden state"],
+  "bucks": ["milwaukee bucks", "mil"],
+  "nuggets": ["denver nuggets", "den"],
+  "76ers": ["philadelphia 76ers", "sixers", "phi", "philadelphia"],
+  "heat": ["miami heat", "mia"],
+  "knicks": ["new york knicks", "nyk", "new york"],
+  "suns": ["phoenix suns", "phx", "phoenix"],
+  "mavericks": ["dallas mavericks", "dallas", "dal"],
+  "thunder": ["oklahoma city thunder", "okc", "oklahoma city"],
+  "cavaliers": ["cleveland cavaliers", "cavs", "cle"],
+  "pacers": ["indiana pacers", "ind"],
+  "timberwolves": ["minnesota timberwolves", "wolves", "min"],
+  "clippers": ["la clippers", "los angeles clippers", "lac"],
+  "hawks nba": ["atlanta hawks", "atl"],
+  "bulls": ["chicago bulls", "chi"],
+  "nets": ["brooklyn nets", "bkn"],
+  "magic": ["orlando magic", "orl"],
+  "raptors": ["toronto raptors", "tor"],
+  "wizards": ["washington wizards", "was"],
+  "spurs": ["san antonio spurs", "sas", "san antonio"],
+  "rockets": ["houston rockets", "hou", "houston"],
+  "grizzlies": ["memphis grizzlies", "mem"],
+  "pelicans": ["new orleans pelicans", "nop", "new orleans"],
+  "pistons": ["detroit pistons", "det"],
+  "hornets": ["charlotte hornets", "cha"],
+  "trail blazers": ["portland trail blazers", "portland", "por"],
+  "kings": ["sacramento kings", "sac"],
+  "jazz": ["utah jazz", "uta"],
+  // NFL
+  "chiefs": ["kansas city chiefs", "kc"],
+  "49ers": ["san francisco 49ers", "sf"],
+  "eagles": ["philadelphia eagles", "phi"],
+  "cowboys": ["dallas cowboys", "dal"],
+  "bills": ["buffalo bills", "buf"],
+  "ravens": ["baltimore ravens", "bal"],
+  "lions nfl": ["detroit lions", "det"],
+  "packers": ["green bay packers", "gb"],
+  // Soccer
+  "real madrid": ["real madrid cf"],
+  "barcelona": ["fc barcelona", "barca"],
+  "manchester city": ["man city", "mci"],
+  "manchester united": ["man utd", "mun"],
+  "liverpool": ["liverpool fc", "liv"],
+  "arsenal": ["arsenal fc", "ars"],
+  "chelsea": ["chelsea fc", "che"],
+  "bayern munich": ["bayern", "fcb"],
+  // AFL (prefixed to avoid NBA/NFL conflicts)
+  "swans": ["sydney swans"],
+  "magpies": ["collingwood magpies", "collingwood"],
+  "tigers afl": ["richmond tigers", "richmond"],
+  "blues afl": ["carlton blues", "carlton"],
+  "bombers": ["essendon bombers", "essendon"],
+  "cats": ["geelong cats", "geelong"],
+  "demons": ["melbourne demons", "melbourne"],
+  "hawks afl": ["hawthorn hawks", "hawthorn"],
+  "dockers": ["fremantle dockers", "fremantle"],
+  "power": ["port adelaide power", "port adelaide"],
+  "crows": ["adelaide crows", "adelaide"],
+  "kangaroos": ["north melbourne kangaroos", "north melbourne"],
+  "suns afl": ["gold coast suns", "gold coast"],
+  "giants": ["greater western sydney giants", "gws"],
+  "eagles afl": ["west coast eagles", "west coast"],
+  "saints": ["st kilda saints", "st kilda"],
+  "lions afl": ["brisbane lions", "brisbane"],
+  "bulldogs": ["western bulldogs", "footscray"],
+};
+
+// Check if two strings reference the same entity using aliases
+function entityMatch(a: string, b: string): boolean {
+  const normA = normalizeText(a);
+  const normB = normalizeText(b);
+
+  // Direct substring match
+  if (normA.includes(normB) || normB.includes(normA)) return true;
+
+  // Check aliases
+  for (const [key, aliases] of Object.entries(TEAM_ALIASES)) {
+    const allForms = [key, ...aliases];
+    const aMatch = allForms.some((f) => normA.includes(f));
+    const bMatch = allForms.some((f) => normB.includes(f));
+    if (aMatch && bMatch) return true;
+  }
+
+  return false;
 }
 
 function getBookmakerUrl(bookmaker?: string): string {
@@ -483,6 +573,272 @@ function buildSportsbookArbs(games: SportsbookEvent[]): ArbOpportunity[] {
   return opportunities;
 }
 
+// ─── Spread Arbs (point handicap across bookies) ───────────
+
+function buildSpreadArbs(games: SportsbookEvent[]): ArbOpportunity[] {
+  const opportunities: ArbOpportunity[] = [];
+
+  for (const game of games) {
+    const books = game.bookmakers || [];
+    if (books.length < 2) continue;
+
+    // Group spreads by point value: { point: { bestHome: {prob, book, price}, bestAway: {prob, book, price} } }
+    const spreadMap = new Map<number, { bestHome: { prob: number; book: string; price: number }; bestAway: { prob: number; book: string; price: number } }>();
+
+    for (const b of books) {
+      const market = b.markets?.find((m) => m.key === "spreads");
+      if (!market) continue;
+
+      const home = market.outcomes.find((o) => normalizeText(o.name) === normalizeText(game.home_team));
+      const away = market.outcomes.find((o) => normalizeText(o.name) === normalizeText(game.away_team));
+
+      if (!home?.price || !away?.price) continue;
+      const point = home.point || away.point || 0;
+
+      const existing = spreadMap.get(point) || {
+        bestHome: { prob: Infinity, book: "", price: 0 },
+        bestAway: { prob: Infinity, book: "", price: 0 },
+      };
+
+      const homeProb = 1 / home.price;
+      const awayProb = 1 / away.price;
+
+      if (homeProb < existing.bestHome.prob) {
+        existing.bestHome = { prob: homeProb, book: b.title, price: home.price };
+      }
+      if (awayProb < existing.bestAway.prob) {
+        existing.bestAway = { prob: awayProb, book: b.title, price: away.price };
+      }
+
+      spreadMap.set(point, existing);
+    }
+
+    for (const [point, data] of spreadMap) {
+      if (data.bestHome.price === 0 || data.bestAway.price === 0) continue;
+      if (data.bestHome.book === data.bestAway.book) continue;
+
+      const margin = data.bestHome.prob + data.bestAway.prob - 1;
+      if (margin >= 0) continue;
+
+      const roi = Math.abs(margin) / (data.bestHome.prob + data.bestAway.prob);
+      const netRoi = Math.max(0, roi - 0.012);
+      const grade = gradeFromNetRoi(netRoi);
+      if (netRoi <= 0) continue;
+
+      const pointStr = point > 0 ? `+${point}` : `${point}`;
+      opportunities.push({
+        id: `spread-${game.id}-${point}`,
+        event: {
+          id: `${game.id}-spread-${point}`,
+          name: `${game.home_team} vs ${game.away_team}`,
+          category: `${sportToCategory(game.sport_key, game.sport_title)} Spread · Grade ${grade}`,
+          startTime: game.commence_time || new Date().toISOString(),
+          polymarketUrl: getBookmakerUrl(data.bestHome.book),
+          sportsbookUrl: getBookmakerUrl(data.bestAway.book),
+        },
+        type: "points_spread" as const,
+        arbSource: "book_vs_book" as const,
+        sideA: {
+          id: `spread-home-${game.id}-${point}`,
+          label: `${game.home_team} ${pointStr} @ ${data.bestHome.book}`,
+          impliedProb: Number(data.bestHome.prob.toFixed(3)),
+          decimalOdds: data.bestHome.price,
+          americanOdds: impliedProbToAmerican(data.bestHome.prob),
+          source: "sportsbook" as const,
+          bookmaker: data.bestHome.book,
+        },
+        sideB: {
+          id: `spread-away-${game.id}-${point}`,
+          label: `${game.away_team} ${point > 0 ? -pointStr : pointStr} @ ${data.bestAway.book}`,
+          impliedProb: Number(data.bestAway.prob.toFixed(3)),
+          decimalOdds: data.bestAway.price,
+          americanOdds: impliedProbToAmerican(data.bestAway.prob),
+          source: "sportsbook" as const,
+          bookmaker: data.bestAway.book,
+        },
+        margin: Number(margin.toFixed(4)),
+        roi: Number(netRoi.toFixed(4)),
+        riskScore: 4,
+      });
+    }
+  }
+
+  return opportunities.sort((a, b) => b.roi - a.roi);
+}
+
+// ─── Total Arbs (over/under across bookies) ────────────────
+
+function buildTotalArbs(games: SportsbookEvent[]): ArbOpportunity[] {
+  const opportunities: ArbOpportunity[] = [];
+
+  for (const game of games) {
+    const books = game.bookmakers || [];
+    if (books.length < 2) continue;
+
+    // Group totals by point value: { point: { bestOver: {prob, book, price}, bestUnder: {prob, book, price} } }
+    const totalMap = new Map<number, { bestOver: { prob: number; book: string; price: number }; bestUnder: { prob: number; book: string; price: number } }>();
+
+    for (const b of books) {
+      const market = b.markets?.find((m) => m.key === "totals");
+      if (!market) continue;
+
+      const over = market.outcomes.find((o) => o.name === "Over");
+      const under = market.outcomes.find((o) => o.name === "Under");
+
+      if (!over?.price || !under?.price) continue;
+      const point = over.point || under.point || 0;
+
+      const existing = totalMap.get(point) || {
+        bestOver: { prob: Infinity, book: "", price: 0 },
+        bestUnder: { prob: Infinity, book: "", price: 0 },
+      };
+
+      const overProb = 1 / over.price;
+      const underProb = 1 / under.price;
+
+      if (overProb < existing.bestOver.prob) {
+        existing.bestOver = { prob: overProb, book: b.title, price: over.price };
+      }
+      if (underProb < existing.bestUnder.prob) {
+        existing.bestUnder = { prob: underProb, book: b.title, price: under.price };
+      }
+
+      totalMap.set(point, existing);
+    }
+
+    for (const [point, data] of totalMap) {
+      if (data.bestOver.price === 0 || data.bestUnder.price === 0) continue;
+      if (data.bestOver.book === data.bestUnder.book) continue;
+
+      const margin = data.bestOver.prob + data.bestUnder.prob - 1;
+      if (margin >= 0) continue;
+
+      const roi = Math.abs(margin) / (data.bestOver.prob + data.bestUnder.prob);
+      const netRoi = Math.max(0, roi - 0.012);
+      const grade = gradeFromNetRoi(netRoi);
+      if (netRoi <= 0) continue;
+
+      opportunities.push({
+        id: `total-${game.id}-${point}`,
+        event: {
+          id: `${game.id}-total-${point}`,
+          name: `${game.home_team} vs ${game.away_team}`,
+          category: `${sportToCategory(game.sport_key, game.sport_title)} O/U · Grade ${grade}`,
+          startTime: game.commence_time || new Date().toISOString(),
+          polymarketUrl: getBookmakerUrl(data.bestOver.book),
+          sportsbookUrl: getBookmakerUrl(data.bestUnder.book),
+        },
+        type: "total_points" as const,
+        arbSource: "book_vs_book" as const,
+        sideA: {
+          id: `total-over-${game.id}-${point}`,
+          label: `Over ${point} @ ${data.bestOver.book}`,
+          impliedProb: Number(data.bestOver.prob.toFixed(3)),
+          decimalOdds: data.bestOver.price,
+          americanOdds: impliedProbToAmerican(data.bestOver.prob),
+          source: "sportsbook" as const,
+          bookmaker: data.bestOver.book,
+        },
+        sideB: {
+          id: `total-under-${game.id}-${point}`,
+          label: `Under ${point} @ ${data.bestUnder.book}`,
+          impliedProb: Number(data.bestUnder.prob.toFixed(3)),
+          decimalOdds: data.bestUnder.price,
+          americanOdds: impliedProbToAmerican(data.bestUnder.prob),
+          source: "sportsbook" as const,
+          bookmaker: data.bestUnder.book,
+        },
+        margin: Number(margin.toFixed(4)),
+        roi: Number(netRoi.toFixed(4)),
+        riskScore: 4,
+      });
+    }
+  }
+
+  return opportunities.sort((a, b) => b.roi - a.roi);
+}
+
+// ─── Live/In-Play Arbs ──────────────────────────────────────
+// Same logic as h2h arbs but on live (in-play) odds where prices move faster.
+
+function buildLiveArbs(liveGames: SportsbookEvent[]): ArbOpportunity[] {
+  // Reuse the same h2h arb logic on live games
+  const opportunities: ArbOpportunity[] = [];
+
+  for (const game of liveGames) {
+    const books = game.bookmakers || [];
+    if (books.length < 2) continue;
+
+    let bestHome = { prob: Infinity, book: "", decimal: 0 };
+    let bestAway = { prob: Infinity, book: "", decimal: 0 };
+
+    for (const b of books) {
+      const market = b.markets?.find((m) => m.key === "h2h");
+      if (!market) continue;
+
+      const home = market.outcomes.find((o) => normalizeText(o.name) === normalizeText(game.home_team));
+      const away = market.outcomes.find((o) => normalizeText(o.name) === normalizeText(game.away_team));
+
+      if (home?.price && home.price > 0) {
+        const p = 1 / home.price;
+        if (p < bestHome.prob) bestHome = { prob: p, book: b.title, decimal: home.price };
+      }
+      if (away?.price && away.price > 0) {
+        const p = 1 / away.price;
+        if (p < bestAway.prob) bestAway = { prob: p, book: b.title, decimal: away.price };
+      }
+    }
+
+    if (!bestHome.decimal || !bestAway.decimal) continue;
+    if (bestHome.book === bestAway.book) continue;
+
+    const margin = bestHome.prob + bestAway.prob - 1;
+    if (margin >= 0) continue;
+
+    const roi = Math.abs(margin) / (bestHome.prob + bestAway.prob);
+    const netRoi = Math.max(0, roi - 0.015); // Higher friction for live (slippage)
+    const grade = gradeFromNetRoi(netRoi);
+    if (netRoi <= 0) continue;
+
+    opportunities.push({
+      id: `live-${game.id}`,
+      event: {
+        id: `live-${game.id}`,
+        name: `${game.home_team} vs ${game.away_team}`,
+        category: `${sportToCategory(game.sport_key, game.sport_title)} LIVE · Grade ${grade}`,
+        startTime: game.commence_time || new Date().toISOString(),
+        polymarketUrl: getBookmakerUrl(bestHome.book),
+        sportsbookUrl: getBookmakerUrl(bestAway.book),
+      },
+      type: "match_winner" as const,
+      arbSource: "book_vs_book" as const,
+      sideA: {
+        id: `live-home-${game.id}`,
+        label: `${game.home_team} @ ${bestHome.book} (LIVE)`,
+        impliedProb: Number(bestHome.prob.toFixed(3)),
+        decimalOdds: bestHome.decimal,
+        americanOdds: impliedProbToAmerican(bestHome.prob),
+        source: "sportsbook" as const,
+        bookmaker: bestHome.book,
+      },
+      sideB: {
+        id: `live-away-${game.id}`,
+        label: `${game.away_team} @ ${bestAway.book} (LIVE)`,
+        impliedProb: Number(bestAway.prob.toFixed(3)),
+        decimalOdds: bestAway.decimal,
+        americanOdds: impliedProbToAmerican(bestAway.prob),
+        source: "sportsbook" as const,
+        bookmaker: bestAway.book,
+      },
+      margin: Number(margin.toFixed(4)),
+      roi: Number(netRoi.toFixed(4)),
+      riskScore: 6, // Higher risk for live (odds move fast)
+    });
+  }
+
+  return opportunities.sort((a, b) => b.roi - a.roi);
+}
+
 // ─── NEW: Betfair Exchange vs Sportsbook arbs ───────────────
 
 function buildBetfairVsBookmakerArbs(
@@ -692,15 +1048,19 @@ function buildPolyVsSportsbookEdges(
       const awaySim = similarity(p.name, game.away_team + " wins");
       const eventSim = similarity(p.name, game.home_team + " vs " + game.away_team);
 
+      // Also check entity matching (team aliases)
+      const homeEntity = entityMatch(p.name, game.home_team);
+      const awayEntity = entityMatch(p.name, game.away_team);
+
       let bookProbForPolySide: number;
       let matchedTeam: string;
       let matchedBook: string;
 
-      if (homeSim > 0.4 || (eventSim > 0.3 && polyYes > 0.5)) {
+      if (homeSim > 0.3 || homeEntity || (eventSim > 0.25 && polyYes > 0.5)) {
         bookProbForPolySide = bestHomeProb;
         matchedTeam = game.home_team;
         matchedBook = bestHomeBook;
-      } else if (awaySim > 0.4) {
+      } else if (awaySim > 0.3 || awayEntity) {
         bookProbForPolySide = bestAwayProb;
         matchedTeam = game.away_team;
         matchedBook = bestAwayBook;
@@ -894,18 +1254,22 @@ function buildListings(games: SportsbookEvent[]): ArbOpportunity[] {
 
 export async function fetchArbs(): Promise<ArbOpportunity[]> {
   try {
-    const [poly, kalshi, allOdds, betfairMarkets, bundleOpps] = await Promise.all([
+    const [poly, kalshi, allOdds, betfairMarkets, bundleOpps, liveOdds] = await Promise.all([
       fetchPolymarketData(),
       fetchKalshiMarkets(100),
       fetchAllAUSportsOdds(),
       fetchAllBetfairAUMarkets(),
       fetchPolymarketBundleOpportunities(),
+      fetchLiveOdds().catch(() => []), // Graceful fail if live not available
     ]);
 
     const contracts = toPredictionContracts(poly as any[], kalshi as any[]);
 
     const predPredArbs = buildPredictionVsPredictionArbs(contracts);
     const bookBookArbs = buildSportsbookArbs(allOdds);
+    const spreadArbs = buildSpreadArbs(allOdds);
+    const totalArbs = buildTotalArbs(allOdds);
+    const liveArbs = buildLiveArbs(liveOdds);
     const betfairArbs = buildBetfairVsBookmakerArbs(betfairMarkets, allOdds);
     const bundleArbs = buildBundleArbs(bundleOpps);
     const polyVsBookEdges = buildPolyVsSportsbookEdges(poly as any[], allOdds);
@@ -914,8 +1278,11 @@ export async function fetchArbs(): Promise<ArbOpportunity[]> {
     const merged = [
       ...nehEdges,
       ...polyVsBookEdges,
+      ...liveArbs,
       ...bundleArbs,
       ...betfairArbs,
+      ...spreadArbs,
+      ...totalArbs,
       ...predPredArbs,
       ...bookBookArbs,
     ].sort((a, b) => b.roi - a.roi);

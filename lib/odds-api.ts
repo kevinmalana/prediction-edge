@@ -16,6 +16,7 @@ export interface SportsbookEvent {
       outcomes: {
         name: string;
         price: number;
+        point?: number; // spread/totals handicap value
       }[];
     }[];
   }[];
@@ -63,7 +64,7 @@ export async function fetchSportsbookOdds(sportKey: string): Promise<SportsbookE
       return [];
     }
 
-    const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${API_KEY}&regions=au&markets=h2h&oddsFormat=decimal`;
+    const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${API_KEY}&regions=au&markets=h2h,spreads,totals&oddsFormat=decimal`;
     const res = await fetch(url, { next: { revalidate: 60 } });
 
     if (!res.ok) {
@@ -95,6 +96,35 @@ export async function fetchAllAUSportsOdds(): Promise<SportsbookEvent[]> {
   }
 
   return allEvents;
+}
+
+// Fetch LIVE/in-play odds for top sports
+export async function fetchLiveOdds(): Promise<SportsbookEvent[]> {
+  const liveSports = ["basketball_nba", "aussierules_afl", "rugbyleague_nrl", "soccer_epl"];
+
+  const results = await Promise.allSettled(
+    liveSports.map(async (sportKey) => {
+      try {
+        if (!API_KEY) return [];
+        const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${API_KEY}&regions=au&markets=h2h&oddsFormat=decimal&dateFormat=iso`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) return [];
+        const events: SportsbookEvent[] = await res.json();
+        // Filter to only events that have started (commence_time < now)
+        const now = new Date();
+        return events.filter((e) => new Date(e.commence_time) < now);
+      } catch { return []; }
+    })
+  );
+
+  const allLive: SportsbookEvent[] = [];
+  for (const result of results) {
+    if (result.status === "fulfilled" && Array.isArray(result.value)) {
+      allLive.push(...result.value);
+    }
+  }
+
+  return allLive;
 }
 
 export { AU_SPORT_KEYS };
