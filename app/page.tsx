@@ -35,6 +35,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [platformStatus, setPlatformStatus] = useState<any[]>([]);
 
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -58,6 +59,14 @@ export default function Home() {
     const interval = setInterval(() => fetchData(true), REFRESH_INTERVAL);
     return () => clearInterval(interval);
   }, [fetchData]);
+
+  // Fetch platform status on load
+  useEffect(() => {
+    fetch("/api/arbs?type=status")
+      .then((res) => res.json())
+      .then((data) => setPlatformStatus(Array.isArray(data) ? data : []))
+      .catch(() => {});
+  }, []);
 
   // Filter opportunities based on active tab
   useEffect(() => {
@@ -179,6 +188,27 @@ export default function Home() {
               </>
             )}
             <span className="text-green-700 font-medium">Best ROI: {(bestRoi * 100).toFixed(1)}%</span>
+          </div>
+        )}
+
+        {/* ── Platform status ── */}
+        {platformStatus.length > 0 && (
+          <div className="flex items-center gap-3 flex-wrap text-xs">
+            <span className="text-gray-400 font-medium uppercase tracking-wider">APIs:</span>
+            {platformStatus.map((p: any) => (
+              <span key={p.name} className="flex items-center gap-1.5">
+                <span className={`h-1.5 w-1.5 rounded-full ${p.status === "online" ? "bg-green-500" : p.status === "not_configured" ? "bg-yellow-400" : "bg-red-500"}`} />
+                <span className={`font-medium ${p.status === "online" ? "text-gray-700" : "text-gray-400"}`}>
+                  {p.name}
+                </span>
+                {p.markets !== undefined && p.status === "online" && (
+                  <span className="text-gray-400">({p.markets})</span>
+                )}
+                {p.latencyMs !== undefined && p.status === "online" && (
+                  <span className="text-gray-300">{p.latencyMs}ms</span>
+                )}
+              </span>
+            ))}
           </div>
         )}
 
