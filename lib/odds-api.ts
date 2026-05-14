@@ -1,3 +1,5 @@
+// lib/odds-api.ts — Expanded: AFL, NRL, A-League, more tennis, F1, boxing, rugby
+
 export interface SportsbookEvent {
   id: string;
   sport_key: string;
@@ -10,16 +12,44 @@ export interface SportsbookEvent {
     title: string;
     last_update: string;
     markets: {
-      key: string; // "h2h"
+      key: string;
       outcomes: {
         name: string;
-        price: number; // Decimal odds
+        price: number;
       }[];
     }[];
   }[];
 }
 
 const API_KEY = process.env.ODDS_API_KEY;
+
+// All AU-relevant sport keys — expanded from 6 to 18
+const AU_SPORT_KEYS = [
+  // AU-specific (highest priority)
+  "aussierules_afl",
+  "rugbyleague_nrl",
+  "soccer_australia_aleague",
+  "rugbyunion_super_rugby",
+  // Major international sports
+  "basketball_nba",
+  "americanfootball_nfl",
+  "mma_mixed_martial_arts",
+  "boxing_boxing",
+  // Cricket
+  "cricket_international_t20",
+  "cricket_big_bash",
+  "cricket_test_match",
+  // Tennis (all majors + tour, not just Wimbledon)
+  "tennis_atp_australian_open",
+  "tennis_atp_french_open",
+  "tennis_atp_us_open",
+  "tennis_atp_wimbledon",
+  // Soccer
+  "soccer_epl",
+  "soccer_uefa_champs_league",
+  // Motorsport
+  "motorsport_formula_one",
+] as const;
 
 export async function fetchSportsbookOdds(sportKey: string): Promise<SportsbookEvent[]> {
   try {
@@ -28,23 +58,43 @@ export async function fetchSportsbookOdds(sportKey: string): Promise<SportsbookE
       return [];
     }
 
+    if (sportKey.includes("horse_racing")) {
+      console.log("Skipping horse racing per user request");
+      return [];
+    }
+
     const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${API_KEY}&regions=au&markets=h2h&oddsFormat=decimal`;
-    
-    // Explicitly exclude horse racing if somehow requested
-    if (sportKey.includes('horse_racing')) {
-       console.log('Skipping horse racing per user request');
-       return [];
-    }
-    
-    const res = await fetch(url, { next: { revalidate: 60 } }); // Cache for 60s
+    const res = await fetch(url, { next: { revalidate: 60 } });
+
     if (!res.ok) {
-        console.error("Odds API Error:", res.status, res.statusText);
-        return [];
+      // Don't error on 404 — sport may not have active events
+      if (res.status !== 404) {
+        console.error(`Odds API Error for ${sportKey}:`, res.status, res.statusText);
+      }
+      return [];
     }
-    
+
     return await res.json();
   } catch (e) {
-    console.error("Failed to fetch sportsbook odds:", e);
+    console.error(`Failed to fetch odds for ${sportKey}:`, e);
     return [];
   }
 }
+
+// Fetch ALL AU sports in parallel
+export async function fetchAllAUSportsOdds(): Promise<SportsbookEvent[]> {
+  const results = await Promise.allSettled(
+    AU_SPORT_KEYS.map((key) => fetchSportsbookOdds(key))
+  );
+
+  const allEvents: SportsbookEvent[] = [];
+  for (const result of results) {
+    if (result.status === "fulfilled" && Array.isArray(result.value)) {
+      allEvents.push(...result.value);
+    }
+  }
+
+  return allEvents;
+}
+
+export { AU_SPORT_KEYS };

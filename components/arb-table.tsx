@@ -2,7 +2,7 @@
 
 import { ArbOpportunity } from "@/lib/types";
 import { formatPercent } from "@/lib/utils";
-import { ArrowRight, Clock } from "lucide-react";
+import { ArrowRight, Clock, Shield, Zap, Package } from "lucide-react";
 import { motion } from "framer-motion";
 import Image from "next/image";
 
@@ -11,15 +11,28 @@ interface ArbTableProps {
   onSelect: (opp: ArbOpportunity) => void;
 }
 
-// Logo Mapper
 const getBookieLogo = (bookmaker?: string) => {
   const b = (bookmaker || "").toLowerCase();
   if (b.includes("polymarket")) return "/logos/polymarket.svg";
   if (b.includes("draftkings")) return "/logos/draftkings.svg";
   if (b.includes("fanduel")) return "/logos/fanduel.svg";
   if (b.includes("mgm")) return "/logos/mgm.svg";
-  // Add more mappings as needed
   return "/logos/generic.svg";
+};
+
+const getArbTypeBadge = (arbSource?: string) => {
+  switch (arbSource) {
+    case "bundle":
+      return { label: "BUNDLE", color: "bg-purple-100 text-purple-700 border-purple-200", icon: Package };
+    case "betfair_vs_book":
+      return { label: "BETFAIR", color: "bg-orange-100 text-orange-700 border-orange-200", icon: Zap };
+    case "pred_vs_pred":
+      return { label: "PRED", color: "bg-blue-100 text-blue-700 border-blue-200", icon: Shield };
+    case "book_vs_book":
+      return { label: "BOOK", color: "bg-green-100 text-green-700 border-green-200", icon: Shield };
+    default:
+      return { label: "LISTING", color: "bg-gray-100 text-gray-600 border-gray-200", icon: Shield };
+  }
 };
 
 export function ArbTable({ opportunities, onSelect }: ArbTableProps) {
@@ -58,32 +71,45 @@ export function ArbTable({ opportunities, onSelect }: ArbTableProps) {
           </thead>
           
           <tbody className="divide-y divide-gray-100 bg-white">
-            {opportunities.map((opp, idx) => (
-              <motion.tr
-                key={opp.id}
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: idx * 0.05 }}
-                className="hover:bg-blue-50/20 transition-colors group cursor-pointer"
-                onClick={() => onSelect(opp)}
-              >
-                {/* Event Column */}
-                <td className="px-6 py-4 align-middle">
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-2 text-xs font-medium text-gray-400">
-                      <span className="uppercase tracking-wide text-[10px] bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
-                        {opp.event.category}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Clock size={12} />
-                        {new Date(opp.event.startTime).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                      </span>
+            {opportunities.map((opp, idx) => {
+              const badge = getArbTypeBadge(opp.arbSource);
+              const BadgeIcon = badge.icon;
+
+              return (
+                <motion.tr
+                  key={opp.id}
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: idx * 0.03 }}
+                  className="hover:bg-blue-50/20 transition-colors group cursor-pointer"
+                  onClick={() => onSelect(opp)}
+                >
+                  <td className="px-6 py-4 align-middle">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center gap-2 text-xs font-medium text-gray-400 flex-wrap">
+                        {/* Arb type badge */}
+                        <span className={`flex items-center gap-1 uppercase tracking-wide text-[10px] px-2 py-0.5 rounded border font-bold ${badge.color}`}>
+                          <BadgeIcon size={10} />
+                          {badge.label}
+                        </span>
+                        <span className="uppercase tracking-wide text-[10px] bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
+                          {opp.event.category}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Clock size={12} />
+                          {new Date(opp.event.startTime).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                        {opp.liquidity !== undefined && opp.liquidity > 0 && (
+                          <span className="text-[10px] bg-yellow-50 text-yellow-700 px-1.5 py-0.5 rounded border border-yellow-200">
+                            ${opp.liquidity >= 1000 ? `${(opp.liquidity / 1000).toFixed(0)}K` : opp.liquidity.toFixed(0)} liq
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-bold text-gray-900 text-base leading-snug group-hover:text-blue-700 transition-colors">
+                        {opp.event.name}
+                      </div>
                     </div>
-                    <div className="font-bold text-gray-900 text-base leading-snug group-hover:text-blue-700 transition-colors">
-                      {opp.event.name}
-                    </div>
-                  </div>
-                </td>
+                  </td>
 
                 {/* Market A (Button Style) */}
                 <td className="px-4 py-4 align-middle">
@@ -149,13 +175,14 @@ export function ArbTable({ opportunities, onSelect }: ArbTableProps) {
                 </td>
 
                 {/* Action Icon */}
-                <td className="px-4 py-4 align-middle text-right">
-                   <div className="w-8 h-8 rounded-full bg-gray-50 flex items-center justify-center text-gray-400 group-hover:bg-blue-600 group-hover:text-white transition-all">
-                     <ArrowRight size={16} />
-                   </div>
-                </td>
-              </motion.tr>
-            ))}
+                  <td className="px-4 py-4 align-middle text-right">
+                    <div className="w-8 h-8 rounded-full bg-gray-50 flex items-center justify-center text-gray-400 group-hover:bg-blue-600 group-hover:text-white transition-all">
+                      <ArrowRight size={16} />
+                    </div>
+                  </td>
+                </motion.tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

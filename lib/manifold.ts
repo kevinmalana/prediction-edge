@@ -1,3 +1,6 @@
+// lib/manifold.ts — SIGNAL ONLY: Manifold uses play money (Mana), NOT real money
+// Kept for the Markets tab display but excluded from arb calculations
+
 interface ManifoldMarket {
   id: string;
   question: string;
@@ -17,9 +20,10 @@ export interface ExternalPredictionMarket {
   url: string;
   probability: number;
   source: "Manifold" | "Kalshi";
+  realMoney: boolean;
 }
 
-export async function fetchManifoldMarkets(limit = 25): Promise<ExternalPredictionMarket[]> {
+export async function fetchManifoldMarkets(limit = 60): Promise<ExternalPredictionMarket[]> {
   try {
     const res = await fetch(`https://api.manifold.markets/v0/markets?limit=${limit}`, { next: { revalidate: 60 } });
     if (!res.ok) return [];
@@ -35,6 +39,8 @@ export async function fetchManifoldMarkets(limit = 25): Promise<ExternalPredicti
         url: m.url || `https://manifold.markets/market/${m.id}`,
         probability: Number(m.probability ?? 0.5),
         source: "Manifold" as const,
+        // CRITICAL: Manifold is play money — never use in arb pipeline
+        realMoney: false,
       }));
   } catch {
     return [];

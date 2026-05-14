@@ -1,6 +1,7 @@
 // lib/types.ts
-export type MarketType = "match_winner" | "points_spread" | "total_points";
+export type MarketType = "match_winner" | "points_spread" | "total_points" | "bundle" | "betfair_arb";
 export type OddsFormat = "american" | "decimal" | "implied";
+export type ArbSource = "pred_vs_pred" | "book_vs_book" | "betfair_vs_book" | "bundle" | "tri_arb" | "high_prob" | "listing";
 
 export interface Event {
   id: string;
@@ -17,20 +18,23 @@ export interface Outcome {
   impliedProb: number; // 0.0 to 1.0 (Decimal)
   decimalOdds: number; // For display
   americanOdds: number; // For display
-  source: "polymarket" | "sportsbook";
-  bookmaker?: string; // e.g. "DraftKings", "Polymarket"
+  source: "polymarket" | "sportsbook" | "betfair";
+  bookmaker?: string;
 }
 
 export interface ArbOpportunity {
   id: string;
   event: Event;
   type: MarketType;
-  
-  sideA: Outcome; // Polymarket "Yes"
-  sideB: Outcome; // Sportsbook "No" or "Opponent"
-  
-  margin: number; // Negative margin = Profit (e.g. -0.05 = 5% arb)
-  roi: number;    // % Return on Investment
-  
-  riskScore: number; // 0-10 (higher = riskier, e.g. execution risk)
+  arbSource: ArbSource;
+
+  sideA: Outcome;
+  sideB: Outcome;
+
+  margin: number;
+  roi: number;
+
+  riskScore: number;
+  liquidity?: number;
+  timeToExpiry?: string;
 }
